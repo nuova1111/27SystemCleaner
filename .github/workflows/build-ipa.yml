@@ -1,0 +1,65 @@
+name: Build unsigned IPA
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcodebuild -list -project 27SystemCleaner.xcodeproj
+
+      - name: Build app (unsigned, arm64 device)
+        run: |
+          set -o pipefail
+          xcodebuild \
+            -project 27SystemCleaner.xcodeproj \
+            -target SystemCleaner \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            build
+
+      - name: Package unsigned IPA
+        run: |
+          APP="build/Build/Products/Release-iphoneos/SystemCleaner.app"
+          test -d "$APP"
+          rm -rf Payload 27SystemCleaner-unsigned.ipa
+          mkdir Payload
+          cp -R "$APP" Payload/
+          zip -qr 27SystemCleaner-unsigned.ipa Payload
+          ls -lh 27SystemCleaner-unsigned.ipa
+          shasum -a 256 27SystemCleaner-unsigned.ipa
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" -c "Print :CFBundleShortVersionString" -c "Print :CFBundleVersion" -c "Print :MinimumOSVersion" "$APP/Info.plist"
+
+      - name: Upload IPA as artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: 27SystemCleaner-unsigned-ipa
+          path: 27SystemCleaner-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Attach IPA to GitHub Release (tag push only)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes "Unsigned IPA built by GitHub Actions"
+          gh release upload "$GITHUB_REF_NAME" 27SystemCleaner-unsigned.ipa --clobber
